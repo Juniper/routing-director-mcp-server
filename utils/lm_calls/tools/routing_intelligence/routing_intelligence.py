@@ -178,7 +178,7 @@ def get_jri_forwarding_exceptions(
     :param org_id: Organisation UUID (mandatory).
     :param start_time: Start of the query window as a Unix timestamp in seconds (mandatory).
     :param end_time: End of the query window as a Unix timestamp in seconds (mandatory).
-    :param device_id: Comma-separated device UUIDs to filter by, or "*" for all (default "*"). Use get_devices_sync to retrieve UUIDs.
+    :param device_id: Comma-separated device UUIDs to filter by, or "*" for all (default "*"). Use get_devices_list to retrieve UUIDs.
     :param exception_code: Comma-separated exception codes to filter by, or "*" for all (default "*").
     :param ether_type: Packet type filter – "IPv4", "IPv6", "MPLS", or "*" for all (default "*").
     :param flow_information: When True, include per-flow packet descriptor fields (default False).
@@ -251,7 +251,7 @@ def get_jri_os_exceptions(
     :param org_id: Organisation UUID (mandatory).
     :param start_time: Start of the query window as a Unix timestamp in seconds (mandatory).
     :param end_time: End of the query window as a Unix timestamp in seconds (mandatory).
-    :param device_id: Comma-separated device UUIDs to filter by, or "*" for all (default "*"). Use get_devices_sync to retrieve UUIDs.
+    :param device_id: Comma-separated device UUIDs to filter by, or "*" for all (default "*"). Use get_devices_list to retrieve UUIDs.
     :param exception_code: Comma-separated exception codes to filter by, or "*" for all (default "*").
     :param flow_information: When True, include OS socket and counter detail fields (default False).
     :param page_no: Page number for pagination (default 1).
@@ -315,7 +315,7 @@ def get_jri_routing_exceptions(
     :param org_id: Organisation UUID (mandatory).
     :param start_time: Start of the query window as a Unix timestamp in seconds (mandatory).
     :param end_time: End of the query window as a Unix timestamp in seconds (mandatory).
-    :param device_id: Comma-separated device UUIDs to filter by, or "*" for all (default "*"). Use get_devices_sync to retrieve UUIDs.
+    :param device_id: Comma-separated device UUIDs to filter by, or "*" for all (default "*"). Use get_devices_list to retrieve UUIDs.
     :param exception_code: Comma-separated exception codes to filter by, or "*" for all (default "*").
     :param flow_information: When True, include KRT download-path descriptor fields (default False).
     :param page_no: Page number for pagination (default 1).

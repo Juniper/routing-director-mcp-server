@@ -2,7 +2,7 @@ import os
 import json
 import logging
 
-from utils.lm_calls.paragon.constants import (PAPI_URL, con, USE_EXTERNAL_API)
+from utils.lm_calls.paragon.constants import (con, USE_EXTERNAL_API)
 from utils.lm_calls.tools.ems.config_template import ConfigTemplate
 from utils.lm_calls.tools.helper import validate_org_id
 

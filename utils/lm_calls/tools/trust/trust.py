@@ -1,20 +1,24 @@
-import os
-import sys
+import base64
 import json
 import logging
 import re
-import base64
-import requests
-from typing import Optional, List, Dict, Any
 import urllib.parse
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+import requests
+
 from utils.lm_calls.agent_directives import attach_directives
+from utils.lm_calls.paragon.constants import con
 from utils.lm_calls.tools.helper import validate_org_id
-from utils.lm_calls.paragon.constants import (TRUST_URL, con, USE_EXTERNAL_API,  X_FROM)
 
 logger = logging.getLogger(__name__)
 
 FILTER_KEY = "selection.filtering.filter"
-DEFAULT_PROFILE = "xccdf_org.cisecurity.benchmarks_profile_Level_1"
+SORT_KEY = "selection.sort.keys"
+PAGE_SIZE_KEY = "selection.pagination.pageSize"
+PAGE_OFFSET_KEY = "selection.pagination.pageOffset"
+DEFAULT_PROFILE = "xccdf_org.cisecurity.benchmarks_profile_Level_2"
 
 def _handle_trust_error(context: str, exc: requests.exceptions.RequestException) -> Dict[str, Any]:
     logger.error("%s: %s", context, exc, exc_info=True)
@@ -36,60 +40,104 @@ def _trust_request(
     encoded_params = urllib.parse.urlencode(params or {})
     query = f"?{encoded_params}" if encoded_params else ""
     try:
-        if not USE_EXTERNAL_API:
-            headers = {"X-FROM": X_FROM, "Grpc-Metadata-Tenant-Id": org_id}
-            url = f"{TRUST_URL}{path}{query}"
-            res = con.request(method=method, url=url, headers=headers, json=json_body)
-        else:
-            url = f"/trust/api/v1.1alpha/{org_id}{path}{query}"
-            res = con.request(method=method, url=url, json=json_body)
+        url = f"/trust/api/v1/orgs/{org_id}{path}{query}"
+        res = con.request(method=method, url=url, json=json_body)
     except requests.exceptions.RequestException as exp:
         return _handle_trust_error(f"Trust request failed: {method} {path}", exp)
-    return res.json()
+    else:
+        return res.json()
 
 
 @validate_org_id
-def get_trust_devices(org_id:str, device_name: Optional[str] = None, device_ems_uuid: Optional[str] = None) -> dict:
+def get_trust_devices(org_id:str, device_id: Optional[str] = None, device_name: Optional[str] = None, model: Optional[str] = None, os_name: Optional[str] = None, limit:int = 50, offset:int = 0) -> dict:
     """
     Retrieve trust devices. For all compliance related tests targetIDs needs to be retrieved from trust devices.
 
     param org_id: ORG ID of the organization. This is a mandatory parameter.
-    param device_name: Name of the device. This is an optional parameter.
-    param device_ems_uuid: EMS UUID of the device. This is an optional parameter.
+    param device_id: TRUST ID (id) or EMS UUID (sourceId) of the device. Optional parameter.
+    param device_name: Hostname, Friendly Name or IP Address of the device. Optional parameter.
+    param model: Model of the device. Optional parameter.
+    param os_name: Operating system name of the device. Optional parameter.
+    param limit: Maximum number of devices to return. Optional parameter, defaults to 50, do not change this value unless the user specifically requests for more device details.
+    param offset: Number of devices to skip before starting to return results, used for pagination. Optional parameter, defaults to 0. For example, to fetch the second page of 50 devices, set offset to 50.
     return: Dictionary containing trust device details
     """
     params = {}
-    _add_filter(params=params, clause=f"host_name=\"{device_name}\"")  if device_name else None
-    _add_filter(params=params, clause=f"ems_uuid=\"{device_ems_uuid}\"", op="OR") if device_ems_uuid else None
-    # if device_name:
-    #     params['selection.filtering.filter'] = f"host_name=\"{device_name}\""
-    # if device_ems_uuid:
-    #     if 'selection.filtering.filter' in params:
-    #         params['selection.filtering.filter'] += f" OR ems_uuid=\"{device_ems_uuid}\""
-    #     else:
-    #         params['selection.filtering.filter'] = f"ems_uuid=\"{device_ems_uuid}\""
 
-    return _trust_request(org_id=org_id, method="GET", path="/devices", params=params)
+    # Setup pagination to avoid overwhelming the response.
+    params[PAGE_OFFSET_KEY] = str(offset)
+    params[PAGE_SIZE_KEY] = str(limit)
+
+    _add_filter(params=params, clause=f"(host_name=\"{device_name}\" OR address =\"{device_name}\" OR friendly_name=\"{device_name}\")")  if device_name else None
+    _add_filter(params=params, clause=f"id=\"{device_id}\" OR source_id=\"{device_id}\"", op="OR") if device_id else None
+    _add_filter(params=params, clause=f"model=\"{model}\"", op="OR") if model else None
+    _add_filter(params=params, clause=f"os_name=\"{os_name}\"", op="OR") if os_name else None
+
+    resp = _trust_request(org_id=org_id, method="GET", path="/devices", params=params)
+
+    num_devices = resp.get("paging", {}).get("totalItems", 0)
+    if num_devices > limit:
+       comment = (f"There are a total of {num_devices} devices available. Displaying the first {limit} results. "
+                   f"For more specific results, please search by Hostname, IP Address, Friendly Name, Model or OS Name")
+    else:
+        comment = f"There are a total of {num_devices} devices available. Displaying all the results."
+
+    result = {
+        "total_devices": num_devices,
+        "devices": resp.get("devices", []),
+        "comment": comment
+    }
+
+    attach_directives(result, """List devices by Hostname, Friendly Name or IP Address. Include both the Trust ID (id) and EMS UUID (sourceId) for each device.""")
+
+    return result
 
 
 @validate_org_id
-def list_compliance_scans(
-        org_id: str,
-        scan_name: Optional[str] = None,
-        device_name: Optional[str] = None) -> dict:
+def list_compliance_scans(org_id: str, scan_name: Optional[str] = None, device_name: Optional[str] = None, limit:int = 50, offset:int = 0) -> dict:
     """
     List compliance scans for a given device.
+
+    With a scan id in hand, use get_compliance_scan_details instead.
+
+    Do not offer to export a document and do not provide an external link.
 
     param org_id: ORG ID of the organization. This is a mandatory parameter.
     param scan_name: Compliance scan name. This is an optional parameter.
     param device_name: Name or IP of the device on which scan is run. This is an optional parameter.
+    param limit: Maximum number of devices to return. Optional parameter, defaults to 50, do not change this value unless the user specifically requests for more device details.
+    param offset: Number of devices to skip before starting to return results, used for pagination. Optional parameter, defaults to 0. For example, to fetch the second page of 50 devices, set offset to 50.
     return: Dictionary containing compliance scan details
     """
     params = {}
-    _add_filter(params=params, clause=f"request_name=\"*{scan_name}*\"")  if scan_name else None
-    _add_filter(params=params, clause=f"(host_name=\"{device_name}\" OR address =\"{device_name}\" OR friendly_name=\"{device_name}\")")  if device_name else None
 
-    return _trust_request(org_id=org_id, method="GET", path="/compliance/scans", params=params)
+    # Setup pagination to avoid overwhelming the response.
+    params[PAGE_OFFSET_KEY] = str(offset)
+    params[PAGE_SIZE_KEY] = str(limit)
+
+    _add_filter(params=params, clause=f"request_name=\"*{scan_name}*\"")  if scan_name else None
+    _add_filter(params=params, clause=f"(host_name=\"{device_name}\" OR address =\"{device_name}\" OR friendly_name=\"{device_name}\")", op="OR")  if device_name else None
+
+    # Add sorting by start time (started_at) in descending order
+    params[SORT_KEY] = "started_at desc"
+
+    resp = _trust_request(org_id=org_id, method="GET", path="/compliance/scans", params=params)
+
+    num_scans = resp.get("paging", {}).get("totalItems", 0)
+    if num_scans > limit:
+       comment = (f"There are a total of {num_scans} scans available. Displaying the first {limit} results. "
+                   f"For more specific results, please search by Scan Name, Hostname, Friendly Name, or IP address")
+    else:
+        comment = f"There are a total of {num_scans} scans available. Displaying all the results."
+
+    result = {
+        "total_scans": num_scans,
+        "scans": resp.get("scans", []),
+        "comment": comment
+    }
+    attach_directives(result, """List by scan name. Translate the profile into a human-readable form.""")
+
+    return result
 
 
 @validate_org_id
@@ -98,6 +146,10 @@ def get_compliance_scan_details(
         scan_id: str) -> dict:
     """
     Retrieve compliance scan by scan ID. Prefer this over listing all scans and filtering if scan_id is known.
+
+    For many scans, or when the scan id is not known, use list_compliance_scans.
+
+    Do not offer to export a document and do not provide an external link.
 
     param org_id: ORG ID of the organization. This is a mandatory parameter.
     param scan_id: Scan ID of the compliance scan. This is a mandatory parameter.
@@ -110,6 +162,7 @@ def get_compliance_scan_details(
         2) There can be multiple objects in results. For each result object get resultDocId. Call get_compliance_doc with that ID to retrieve the detailed scan results
         3) Based on the data summarize the compliance status of the devices
         """)
+
     return details
 
 
@@ -130,10 +183,13 @@ def list_compliance_scan_benchmark_docs(
     """
     params = {}
     _add_filter(params=params, clause=f"name=\"*{name}*\"")  if name else None
-    _add_filter(params=params, clause=f"location=\"/benchmark/{source}*\"")  if source else None
+    _add_filter(params=params, clause=f"location=\"/benchmark/{source}*\" OR location=\"/oval/{source}*\" OR location=\"/tailoring/{source}*\"")  if source else None
     _add_filter(params=params, clause=f"version=\"*{version}*\"")  if version else None
 
-    return _trust_request(org_id=org_id, method="GET", path=f"/compliance/documents/search", params=params)
+    res = _trust_request(org_id=org_id, method="GET", path="/compliance/documents/search", params=params)
+    attach_directives(res, """List compliance scan benchmark documents by name, source or version. Only show benchmark or tailoring documents unless a request is made to display all documents or other types of documents, or the request is related to compliance scan results.""")
+
+    return res
 
 
 @validate_org_id
@@ -142,13 +198,16 @@ def get_compliance_doc(
         document_id: str) -> dict:
     """
     Retrieve compliance document by document ID.
+
+    If a benchmark or result document is requested only give a detailed summary. Do not offer to export a document and do not provide an external link.
+
     Document can be one of:
       1) benchmark document
-      2) result document(resultDocId) from complaince scan or
+      2) result document(resultDocId) from compliance scan or
       3) any other compliance document.
 
     param org_id: ORG ID of the organization. This is a mandatory parameter.
-    param document_id: Document ID of the compliance document. This is a mandatory parameter.
+    param document_id: Document ID of the compliance document. This is a mandatory parameter. For result documents, this should be the resultDocId from a compliance scan. For benchmark documents, this should be the benchmark_doc_id.
     return: Dictionary containing compliance document details
     """
     # Trust uses the document ID in the URL and the document ID could contain special characters.
@@ -159,6 +218,7 @@ def get_compliance_doc(
         document_data = details.get("document", {}).get("document", "")
         if document_data:
             details["document"]["document"] = str(base64.b64decode(document_data))
+
     return details
 
 
@@ -166,28 +226,37 @@ def get_compliance_doc(
 def create_compliance_scan(
         org_id: str,
         scan_name: str,
-        device_target_ids: List[str],
         benchmark_doc_id: str,
+        device_target_ids: List[str],
+        description: Optional[str] = None,
+        tailoring_doc_id: Optional[str] = None,
+        labels: Dict[str, str] = {},
         profile: Optional[str] = DEFAULT_PROFILE) -> dict:
     """
-    Create a compliance scan for given devices.
+    Create a compliance scan for given devices. Use list_compliance_scan_benchmark_docs to get the benchmark document ID or tailoring document ID and get_trust_devices to get the targetIDs of the devices on which scan needs to be run.
 
     param org_id: ORG ID of the organization. This is a mandatory parameter.
     param scan_name: Name of the compliance scan. This is a mandatory parameter.
-    param device_target_ids: List of device tagetIDs on which the scan needs to be run. These needs to be retrieved using get_trust_devices. This is a mandatory parameter.
+    param description: Description of the compliance scan. This is an optional parameter.
+    param device_target_ids: List of device targetIDs on which the scan needs to be run. These needs to be retrieved using get_trust_devices. This is a mandatory parameter.
     param benchmark_doc_id: Benchmark document ID to be used for the scan. This is a mandatory parameter.
-    param profile: Profile to be used for the scan. This is a optional parameter. Can be one of 'xccdf_org.cisecurity.benchmarks_profile_Level_1', 'xccdf_org.cisecurity.benchmarks_profile_Level_2
+    param tailoring_doc_id: Tailoring document ID to be used for the scan. This is an optional parameter.
+    param profile: Profile to be used for the scan. This is an optional parameter. Can be one of 'xccdf_org.cisecurity.benchmarks_profile_Level_1', 'xccdf_org.cisecurity.benchmarks_profile_Level_2'
+    param labels: List of labels described as key-value pairs to be associated with the scan. This is an optional parameter.
     return: Dictionary containing compliance scan creation response
     """
     body = {
         "details": {
             "name": scan_name,
+            "description": description,
             "targetIds": device_target_ids,
             "benchmarkDoc": benchmark_doc_id,
-            "profile": profile
+            "tailoringDoc": tailoring_doc_id,
+            "profile": profile,
+            "labels": labels,
         },
     }
-    return _trust_request(org_id=org_id, method="POST", path=f"/compliance/scans", json_body=body)
+    return _trust_request(org_id=org_id, method="POST", path="/compliance/scans", json_body=body)
 
 
 # -----------------------------------------------------------------------------
@@ -198,6 +267,9 @@ def create_compliance_scan(
 def list_device_advisory_ids(org_id: str, trust_device_id: str) -> Dict[str, Any]:
     """
     List the SIRT advisory IDs that apply to a specific trust device.
+
+    Use when one device is named. For advisories across the whole organisation, or filtered by
+    severity, use list_vulnerability_advisories.
 
     The trust subsystem uses its own per-device UUID (the `id` field returned
     by get_trust_devices), not the EMS device UUID. Use the EMS UUID's last
@@ -243,7 +315,7 @@ def get_vulnerability_statistics(org_id: str) -> Dict[str, Any]:
     return: {"currentStats": {...}}
     """
     return _trust_request(org_id=org_id, method="GET",
-                          path=f"/vulnerability/statistics/current")
+                          path="/vulnerability/statistics/current")
 
 
 # Advisory keyword <-> live-config keyword pairs used by the cross-reference
@@ -341,7 +413,9 @@ def correlate_sirt_with_active_config(
     """
     from utils.lm_calls.tools.ems.ems import get_device_latest_config
     from utils.lm_calls.tools.trust.junos_version import (
-        recommend_upgrade, normalize_severity, extract_config_commands,
+        extract_config_commands,
+        normalize_severity,
+        recommend_upgrade,
     )
 
     # 1. Pull trust device list once to build EMS↔trust bridges.
@@ -375,14 +449,9 @@ def correlate_sirt_with_active_config(
 
     def _ems_profile(ems_uuid: str) -> Optional[dict]:
         try:
-            if USE_EXTERNAL_API is False:
-                r = con.request(method="GET",
-                                url=f"/internal/orgs/{org_id}/device/profiles/search",
-                                params={"id": ems_uuid}, headers={"X-FROM": X_FROM})
-            else:
-                r = con.request(method="GET",
-                                url=f"/api/v1/orgs/{org_id}/device/profiles/search",
-                                params={"id": ems_uuid})
+            r = con.request(method="GET",
+                            url=f"/api/v1/orgs/{org_id}/device/profiles/search",
+                            params={"id": ems_uuid})
         except requests.exceptions.RequestException as exp:
             logger.warning("EMS profile lookup failed for %s: %s", ems_uuid, exp)
             return None
@@ -521,3 +590,276 @@ def correlate_sirt_with_active_config(
         "devices": devices_out,
     }
 
+@validate_org_id
+def list_vulnerability_advisories(org_id: str, trust_device_ids: Optional[List[str]] = None,
+                                  severity: Optional[str] = "None", exclude_acked: bool = True, limit: int = 50,
+                                  offset: int = 0) -> dict:
+    """
+    List all Advisories in the trust subsystem matching the selection criteria. If trust_device_ids are provided only return Advisories that affect those devices. If a request asks for all devices, then retrieve all trust_device_ids and return only those Advisories that affected them. The severity value can be: None, Low, Medium, High, Critical.
+
+    Use when no advisory id is known. For one advisory by its JSA id use get_advisory_details.
+    For the advisory ids of one named device use list_device_advisory_ids.
+
+    The response includes a list of advisory definitions with details including: sirtId (JSA number),
+    title, conditions, description, workaround, productCategories,
+    affectedReleases, cvssScore, severity as well as details of the devices (id, hostname, ipAddress, model) that are affected by the Advisory.
+
+    param org_id: ORG ID of the organization. This is a mandatory parameter.
+    param trust_device_ids: The trust subsystem's device ids. Optional parameter, if provided will filter the Advisories to only those that affect the given devices.
+    param severity: Filter Advisories by severity. Optional parameter. Filter the Advisories to only those whose severity level is greater than or equal to the given severity.
+    param exclude_acked: If True, only return Advisories that have not been acknowledged. Optional parameter with default value of True.
+    param limit: Maximum number of Advisories to return. Optional parameter, defaults to 50, do not change this value unless the user specifically requests for more details.
+    param offset: Number of Advisories to skip before starting to return results, used for pagination. Optional parameter, defaults to 0. For example, to fetch the second page of 50 Advisories, set offset to 50.
+    return: Dictionary containing Advisories details.
+    """
+
+    params = {
+        PAGE_OFFSET_KEY: str(offset),
+        PAGE_SIZE_KEY: str(limit),
+    }
+
+    # Add filter for each device in the trust_device_ids list.
+    # The filtering precedence is that the trust_device_ids are applied first with the severity and exclude_acked filters applied to the returned Advisories:
+    #     e.g. "(dev_id: {dev1} OR dev_id: {dev2}) AND severity_level >= Medium AND acked = false".
+    for trust_device_id in (trust_device_ids or []):
+        _add_filter(params=params, clause=f"dev_id:\"{trust_device_id}\"", op="OR")
+
+    _add_filter(params=params, clause=f"severity_level >= \"{severity}\"") if severity else None
+
+    # Add filter for only Unacknowledged Advisories
+    if exclude_acked:
+        _add_filter(params=params, clause="acked = false")
+
+
+    resp = _trust_request(org_id=org_id, method="GET",
+                          path="/vulnerability/advisories/search", params=params)
+
+    num_advisories = resp.get("paging", {}).get("totalItems", 0)
+    if num_advisories > limit:
+       comment = (f"There are a total of {num_advisories} Advisories available. Displaying the first {limit} results. "
+                   f"For more specific results, please search by severity or trust device IDs")
+    else:
+        comment = f"There are a total of {num_advisories} Advisories available. Displaying all the results."
+
+    result = {
+        "total_advisories": num_advisories,
+        "advisories": resp.get("advisories", []),
+        "comment": comment
+    }
+
+    return result
+
+# -----------------------------------------------------------------------------
+# PBN vulnerabilities
+# -----------------------------------------------------------------------------
+
+@validate_org_id
+def list_device_pbn_ids(org_id: str, trust_device_id: str) -> Dict[str, Any]:
+    """
+    List the PBNs (Product Bulletin Notices) that apply to one specific trust device, as PBN ids.
+
+    Use when one device is named ("which PBNs apply to this router?"). For the title and text of
+    each id returned, call get_pbn_details per id — do not fall back to
+    list_vulnerability_pbns, which is the org-wide list for when no device is named.
+
+    The trust subsystem uses its own per-device UUID (the `id` field returned
+    by get_trust_devices), not the EMS device UUID. Use the EMS UUID's last
+    12 hex characters (the device MAC) to match a trust device's `macAddress`,
+    or match `sourceId` directly against the EMS UUID, then pass the trust
+    device's `id` here.
+
+    param org_id: ORG ID of the organization. This is a mandatory parameter.
+    param trust_device_id: The trust subsystem's device id.
+    return: {"pbnIds": [...]} or an error dict.
+    """
+    return _trust_request(org_id=org_id, method="GET",
+                          path=f"/vulnerability/device/pbns/{trust_device_id}")
+
+
+@validate_org_id
+def list_vulnerability_pbns(org_id: str, trust_device_ids: Optional[List[str]] = None, severity: Optional[str] = "Critical", exclude_acked: bool = True, limit: int = 50, offset: int = 0) -> dict:
+    """
+    List all PBNs in the trust subsystem matching the selection criteria. If trust_device_ids are provided only return PBNs that affect those devices. If a request asks for all devices, then retrieve all trust_device_ids and return only those PBNs that affected them. The severity value can be: None, Minor, Major, Critical.
+
+    For the PBNs of one named device use list_device_pbn_ids.
+
+    The response includes a list of pbn definitions with details including:
+      bugID, headline, trigger, description, platformCategory, productCategory,
+      affectedVersion, fixedIn, customerRisk, problemLevel as well as details of the devices (id, hostname, ipAddress, model) that are affected by the PBN
+
+    param org_id: ORG ID of the organization. This is a mandatory parameter.
+    param trust_device_ids: The trust subsystem's device ids. This is an optional parameter, if provided will filter the PBNs to only those that affect the given devices.
+    param severity: Filter PBNs by customer_risk. This is an optional parameter with default value of Critical. Use default value unless provided by user, in which case filter the PBNs to only those whose customer_risk is greater than or equal to the given severity.
+    param exclude_acked: If True, only return PBNs that are unacknowledged. This is an optional parameter with default value of True.
+    param limit: Maximum number of PBNs to return. Optional parameter, defaults to 50, do not change this value unless the user specifically requests for more details.
+    param offset: Number of PBNs to skip before starting to return results, used for pagination. Optional parameter, defaults to 0. For example, to fetch the second page of 50 PBNs, set offset to 50.
+    return: Dictionary containing PBN details.
+    """
+
+    params = {
+        PAGE_OFFSET_KEY: str(offset),
+        PAGE_SIZE_KEY: str(limit),
+    }
+
+    # Add filter for each device in the trust_device_ids list.
+    # The filtering precedence is that the trust_device_ids are applied first with the severity and exclude_acked filters applied to the returned PBNs.
+    #     e.g. "(dev_id: {dev1} OR dev_id: {dev2}) AND customer_risk >= Major AND acked = false".
+    for trust_device_id in (trust_device_ids or []):
+        _add_filter(params=params, clause=f"dev_id:\"{trust_device_id}\"", op="OR")
+
+    _add_filter(params=params, clause=f"customer_risk >= \"{severity}\"") if severity else None
+
+    # Add filter for only Unacknowledged PBNs
+    if exclude_acked:
+        _add_filter(params=params, clause="acked = false")
+
+
+    resp = _trust_request(org_id=org_id, method="GET",
+                          path="/vulnerability/pbns", params=params)
+
+    num_pbns = resp.get("paging", {}).get("totalItems", 0)
+    if num_pbns > limit:
+       comment = (f"There are a total of {num_pbns} PBNs available. Displaying the first {limit} results. "
+                   f"For more specific results, please search by severity or trust device IDs")
+    else:
+        comment = f"There are a total of {num_pbns} PBNs available. Displaying all the results."
+
+    result = {
+        "total_pbns": num_pbns,
+        "pbns": resp.get("pbns", []),
+        "comment": comment
+    }
+
+    return result
+
+
+@validate_org_id
+def get_pbn_details(org_id: str, pbn_id: str) -> Dict[str, Any]:
+    """
+    Fetch the full definition of a single PBN by ID (use the UUID returned by
+    list_device_pbn_ids).
+
+    The response includes the pbn definition with: bugID, headline,
+    trigger, description, platformCategory, productCategory, affectedVersion,
+    fixedIn, customerRisk, problemLevel
+
+    param org_id: ORG ID of the organization. This is a mandatory parameter.
+    param pbn_id: The PBN UUID. This is a mandatory parameter.
+    return: The PBN definition dict, or an error dict.
+    """
+
+    encoded = urllib.parse.quote(pbn_id, safe='')
+    return _trust_request(org_id=org_id, method="GET",
+                          path=f"/vulnerability/pbns/{encoded}")
+
+# ---------------------------------------------------------------------
+# Integrity - HW EOL
+# ---------------------------------------------------------------------
+
+@validate_org_id
+def list_hweol_devices(org_id: str, trust_device_ids: Optional[List[str]] = None,
+                       exclude_unused_components: bool = True, is_hweol: bool = True, limit: int = 50, offset: int = 0) -> dict:
+    """
+    List HW EOL components matching the selection criteria. If trust_device_ids are provided, return information only for those devices. For requests covering all devices, retrieve all trust_device_ids, set is_hweol=False, and return all HW EOL information related to those devices, including components that have not reached their end-of-service date.
+
+    The response includes a list of HW EOL components with details including:
+      modelId, replacementModel, description, endServiceDate, endSupportDate, endEngineeringDate as well as details of the devices (id, hostname, ipAddress, model) that are affected by the component.
+
+    param org_id: ORG ID of the organization. This is a mandatory parameter.
+    param trust_device_ids: The trust subsystem's device ids. This is an optional parameter, if provided will filter the HW EOL components to only those that affect the given devices.
+    param exclude_unused_components: Whether to exclude HW EOL components that are not used by any devices. Optional parameter, defaults to True.
+    param is_hweol: Whether to filter for HW EOL components that are past their end of service date. Optional parameter, defaults to True.
+    param limit: Maximum number of HW EOL components to return. Optional parameter, defaults to 50, do not change this value unless the user specifically requests for more details.
+    param offset: Number of HW EOL components to skip before starting to return results, used for pagination.  Optional parameter, defaults to 0. For example, to fetch the second page of 50 HW EOL components, set offset to 50.
+    return: Dictionary containing HW EOL component details.
+    """
+
+    params = {
+        PAGE_OFFSET_KEY: str(offset),
+        PAGE_SIZE_KEY: str(limit),
+    }
+
+    # Add filter for each device in the trust_device_ids list.
+    # The filtering precedence is that the trust_device_ids are applied first with the exclude_unused_components and is_hweol filters applied to the returned HW EOL components:
+    #  e.g. (dev_id: {dev1} OR dev_id: {dev2}) AND device_count > 0 AND end_service_date <=   \"2026-09-01T00:00:00Z\".
+    for trust_device_id in (trust_device_ids or []):
+        _add_filter(params=params, clause=f"device_ids:\"{trust_device_id}\"", op="OR")
+
+    if exclude_unused_components:
+        _add_filter(params=params, clause="device_count > 0")
+
+    if is_hweol:
+        _add_filter(params=params, clause=f"end_service_date <= \"{datetime.now(tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\"")
+
+    resp = _trust_request(org_id=org_id, method="GET",
+                          path="/integrity/skusdevices/search", params=params)
+
+    num_skusdevices = resp.get("paging", {}).get("totalItems", 0)
+    if num_skusdevices > limit:
+       comment = (f"There are a total of {num_skusdevices} HW EOL components available. Displaying the first {limit} results. "
+                   f"For more specific results, please search by trust device IDs")
+    else:
+        comment = f"There are a total of {num_skusdevices} HW EOL components available. Displaying all the results."
+
+    result = {
+        "total_skusdevices": num_skusdevices,
+        "skusdevices": resp.get("skusDevices", []),
+        "comment": comment
+    }
+
+    return result
+
+# ---------------------------------------------------------------------
+# Integrity - SW EOL
+# ---------------------------------------------------------------------
+
+@validate_org_id
+def list_sweol_devices(org_id: str, trust_device_ids: Optional[List[str]] = None,
+                       is_sweol: bool = True, limit: int = 50, offset: int = 0) -> dict:
+    """
+    List SW EOL information for devices matching the selection criteria. If trust_device_ids are provided, return information only for those devices. For requests covering all devices, retrieve all trust_device_ids, set
+    is_sweol=False, and return all SW EOL information related to those devices, including entries that have not reached their end-of-life date.
+
+    The response includes a list of SW EOL information with details including:
+      name, version, description, frsDate, endOfEngDate, endOfLifeDate as well as details of the devices (id, hostname, ipAddress, model) that are affected by the SW EOL information.
+
+    param org_id: ORG ID of the organization. This is a mandatory parameter.
+    param trust_device_ids: The trust subsystem's device ids. This is an optional parameter, if provided will filter the SW EOL data to only those that affect the given devices.
+    param is_sweol: Whether to filter for SW EOL data whose end of life date has passed. Optional parameter, defaults to True.
+    param limit: Maximum number of SW EOL entries to return. Optional parameter, defaults to 50, do not change this value unless the user specifically requests for more details.
+    param offset: Number of SW EOL entries to skip before starting to return results, used for pagination.  Optional parameter, defaults to 0. For example, to fetch the second page of 50 SW EOL entries, set offset to 50.
+    return: Dictionary containing SW EOL details.
+    """
+
+    params = {
+        PAGE_OFFSET_KEY: str(offset),
+        PAGE_SIZE_KEY: str(limit),
+    }
+
+    # Add filter for each device in the trust_device_ids list.
+    # The filtering precedence is that the trust_device_ids are applied first with the is_sweol filter applied to the returned SW EOL data:
+    #  e.g. (dev_id: {dev1} OR dev_id: {dev2}) AND end_of_life_date <= \"2026-09-01T00:00:00Z\".
+    for trust_device_id in (trust_device_ids or []):
+        _add_filter(params=params, clause=f"device_ids:\"{trust_device_id}\"", op="OR")
+
+    # Add filter for SW EOL entries that are end of life.
+    if is_sweol:
+        _add_filter(params=params, clause=f"end_of_life_date <= \"{datetime.now(tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\"")
+
+    resp = _trust_request(org_id=org_id, method="GET",
+                          path="/integrity/swdevices", params=params)
+
+    num_sweol = resp.get("paging", {}).get("totalItems", 0)
+    if num_sweol > limit:
+       comment = (f"There are a total of {num_sweol} SW EOL entries available. Displaying the first {limit} results. "
+                   f"For more specific results, please search by trust device IDs")
+    else:
+        comment = f"There are a total of {num_sweol} SW EOL entries available. Displaying all the results."
+
+    result = {
+        "total_sweol": num_sweol,
+        "sw_eol_entries": resp.get("softwareDevices", []),
+        "comment": comment
+    }
+
+    return result
