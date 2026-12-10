@@ -6,6 +6,7 @@ import time
 import threading
 import contextlib
 import contextvars
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import requests
 import logging
@@ -17,6 +18,49 @@ USE_EXTERNAL_API = os.getenv("USE_EXTERNAL_API", "false").lower() == "true"
 # Per-request Routing Director client. Stored in a contextvar so each query
 # (and each org_id) gets its own client, isolated across threads/async tasks.
 _con_context = contextvars.ContextVar("routing_director_con", default=None)
+
+
+@dataclass
+class UserSession:
+    """End-user credentials forwarded by the public WS proxy.
+
+    When present, outbound tool calls target the public-facing API and are
+    authenticated as this user (via the session cookie + CSRF token) rather
+    than as a service account.
+    """
+    sessionid: str = ""
+    csrftoken: str = ""
+
+
+# Per-request end-user session. Populated at the API boundary from the
+# X-Session-Id / X-Csrf-Token headers and read when the Routing Director
+# client is created for the request.
+_user_session_context = contextvars.ContextVar("user_session", default=None)
+
+
+def set_user_session(session):
+    """Store the per-request end-user session in the current context."""
+    _user_session_context.set(session)
+    return session
+
+
+def get_user_session():
+    """Return the per-request end-user session, or ``None`` if unset."""
+    return _user_session_context.get()
+
+def _external_base_url():
+    """Public-facing API base URL, derived from ``PAPI_URL``.
+
+    Ensures a scheme is present (defaults to https) and strips any trailing
+    slash so relative request paths can be appended directly.
+    """
+    # Imported lazily to avoid import cycles at module load time.
+    from utils.lm_calls.paragon.constants import PAPI_URL
+
+    host = (PAPI_URL or "").rstrip("/")
+    if host and not (host.startswith("http://") or host.startswith("https://")):
+        host = f"http://{host}"
+    return host
 
 
 def set_con(con):
@@ -71,10 +115,51 @@ class BaseClient:
 
 
 class InternalSyncClient(BaseClient):
-    def __init__(self, org_id):
+    """Per-request Routing Director client.
+
+    The end-user session (when available) is always carried by the client, but
+    it does **not** decide internal vs external — that is derived per call from
+    the request URL, so tools can be migrated to the public API one at a time:
+
+    * relative URL (e.g. ``/api/v1/orgs/...``) -> **external**: resolved against
+      the public API base (``PAPI_URL``) with the user's session cookie / CSRF
+      token attached, so the call is authenticated as the end user.
+    * absolute URL (e.g. ``http://papi-internal/internal/orgs/...``) ->
+      **internal**: issued as-is (the tool supplies its own headers, e.g.
+      ``X-FROM``); the user session is not attached.
+    """
+
+    def __init__(self, org_id, auth=None):
         self.org_id = org_id
+        self.auth = auth
+        self.base_url = _external_base_url()
 
     def request(self, **kwargs):
+        url = kwargs.get("url", "")
+
+        # Absolute URL -> internal endpoint: pass through untouched.
+        if not url.startswith("/"):
+            return requests.request(**kwargs)
+
+        # Relative URL -> public endpoint: resolve against the public base and
+        # attach the end-user's session credentials.
+        kwargs["url"] = f"{self.base_url}{url}"
+
+        if self.auth is not None:
+            cookies = dict(kwargs.get("cookies") or {})
+            if self.auth.sessionid:
+                cookies.setdefault("sessionid", self.auth.sessionid)
+            if self.auth.csrftoken:
+                cookies.setdefault("csrftoken", self.auth.csrftoken)
+            kwargs["cookies"] = cookies
+
+            headers = dict(kwargs.get("headers") or {})
+            if self.auth.csrftoken:
+                headers.setdefault("X-CSRFToken", self.auth.csrftoken)
+            kwargs["headers"] = headers
+
+        # Public endpoint may present a self-signed/internal cert.
+        kwargs.setdefault("verify", False)  # nosec B501
         return requests.request(**kwargs)
 
     def close(self):
@@ -167,7 +252,10 @@ class HttpxClient:
             if "cookie" not in new_headers:
                 new_headers["cookie"] = "; ".join([f"{k}={v}" for k, v in cookies.items()])
         new_headers.update(self._get_headers())
-        return httpx.Request(
+        # Build through the session so the request has the session's type
+        # (httpx for the sync client, httpx2 for the async client) and its
+        # timeout.
+        return self.session.build_request(
             method=request.method,
             url=request.url,
             headers=new_headers,
@@ -305,7 +393,23 @@ class SyncHttpxClient(HttpxClient, BaseClient):
             cls._instances.clear()
 
 
+def _import_httpx2():
+    """Import ``httpx2`` on first use.
+
+    FastMCP 4 speaks ``httpx2``, so the async client injected into it must use
+    ``httpx2`` too: its requests, responses and errors are different classes
+    from the ``httpx`` ones (an ``except httpx.RequestError`` does not catch an
+    ``httpx2.RequestError``). ``httpx2`` is only installed with the MCP server,
+    and the LLM app also imports this module, so it must not be imported at
+    the top of the file.
+    """
+    import httpx2
+    return httpx2
+
+
 class AsyncHttpxClient(HttpxClient):
+    """Routing Director client injected into FastMCP's OpenAPI tools (``httpx2``)."""
+
     _instance = None
 
     def __new__(cls, config_path):
@@ -321,22 +425,36 @@ class AsyncHttpxClient(HttpxClient):
         self.session = None
         self._initialized = True
 
+    def _new_session(self):
+        # coverity[BAD_CERT_VERIFICATION]
+        return _import_httpx2().AsyncClient(base_url=self.base_url, timeout=60.0, verify=False)  # nosec B501
+
     @property
     def headers(self):
-        """Default headers, mirroring the ``httpx.AsyncClient`` interface.
+        """Default headers, mirroring the ``httpx2.AsyncClient`` interface.
 
-        fastmcp's OpenAPI integration (``OpenAPITool.run``) reads ``client.headers``
-        on the injected client. Per-request auth headers/cookies are already applied
-        in ``_build_request``, so this surfaces the underlying session's headers when
-        a session exists and an empty mapping otherwise.
+        Per-request auth headers/cookies are applied in ``_build_request``, so
+        this surfaces the underlying session's headers when a session exists
+        and an empty mapping otherwise.
         """
         if self.session is not None:
             return self.session.headers
-        return httpx.Headers()
+        return _import_httpx2().Headers()
+
+    def build_request(self, method, url, **kwargs):
+        """Mirror ``httpx2.AsyncClient.build_request``.
+
+        FastMCP 4 (``OpenAPITool.run``) builds every OpenAPI tool request with
+        ``client.build_request(...)`` and then passes it to ``client.send``.
+        The session may not exist yet (it is created and authenticated in
+        ``send``), so build a plain request here; ``send`` rebuilds it through
+        the session with the auth headers/cookies.
+        """
+        return _import_httpx2().Request(method, url, **kwargs)
 
     async def __aenter__(self):
         if self.session is None:
-            self.session = httpx.AsyncClient(base_url=self.base_url, timeout=60.0, verify=False)
+            self.session = self._new_session()
         await self.authenticate()
         return self
 
@@ -346,16 +464,17 @@ class AsyncHttpxClient(HttpxClient):
             self.session = None
 
     async def authenticate(self):
+        httpx2 = _import_httpx2()
         if self.auth_type == "basic":
             body = {"email": self.username, "password": self.password}
             logger.info("Authenticating with Routing Director at %s using password", self.base_url)
             try:
                 resp = await self.session.post(f"{self.base_url}/api/v1/login", json=body)
                 resp.raise_for_status()
-            except httpx.RequestError as e:
+            except httpx2.RequestError as e:
                 logger.error("Failed to connect to Routing Director: %s", e)
                 return False
-            except httpx.HTTPStatusError as e:
+            except httpx2.HTTPStatusError as e:
                 logger.error("Failed to authenticate: %s", e)
                 logger.error("Response: %s", e.response.text)
                 return False
@@ -395,8 +514,7 @@ class AsyncHttpxClient(HttpxClient):
         session so the real session is created later within the server's own
         event loop. Returns True only when authentication succeeds.
         """
-        # coverity[BAD_CERT_VERIFICATION]
-        self.session = httpx.AsyncClient(base_url=self.base_url, timeout=60.0, verify=False)  # nosec B501
+        self.session = self._new_session()
         try:
             authenticated = await self.authenticate()
         finally:
@@ -410,7 +528,7 @@ class AsyncHttpxClient(HttpxClient):
     async def send(self, request, **kwargs):
         """Send a prepared request."""
         if self.session is None:
-            self.session = httpx.AsyncClient(base_url=self.base_url, timeout=60.0, verify=False)
+            self.session = self._new_session()
             await self.authenticate()
 
         if self.is_expired():
@@ -431,11 +549,13 @@ class AsyncHttpxClient(HttpxClient):
 
 # Used by LLM Connector
 def create_routing_director_client(org_id):
+    # Relative URLs use the public API with the caller's session; absolute URLs
+    # continue to target internal endpoints directly.
     config_path = os.getenv("MCP_CONFIG", "NO_CONFIG")
     if USE_EXTERNAL_API:
         # Used by mcp custom tools
         return SyncHttpxClient(config_path=config_path)
-    return InternalSyncClient(org_id=org_id)
+    return InternalSyncClient(org_id=org_id, auth=get_user_session())
 
 
 # Used by MCP openapi spec tools
@@ -443,6 +563,6 @@ def create_routing_director_async_client():
     config_path = os.getenv("MCP_CONFIG", "NO_CONFIG")
     if USE_EXTERNAL_API:
         return AsyncHttpxClient(config_path=config_path)
-    else:
-        logger.debug("Cannot create AsyncHttpxClient because USE_EXTERNAL_API is false. Exiting")
-        return None
+    logger.debug("Cannot create AsyncHttpxClient because USE_EXTERNAL_API is false. Exiting")
+    return None
+

@@ -267,11 +267,11 @@ Claude: https://code.claude.com/docs/en/mcp
 ---
 
 
-### Release 2.10.0
+### Release 2.11.0
 
-Current version: **v2.10.0**
+Current version: **v2.11.0**
 
-Juniper's Routing Director 2.10.0 User Guide: https://www.juniper.net/documentation/us/en/software/juniper-routing-director2.10.0/user-guide/index.html 
+Juniper's Routing Director 2.11.0 User Guide: https://www.juniper.net/documentation/us/en/software/juniper-routing-director2.11.0/user-guide/index.html 
 
 #### Whats new?
 * Support for python 3.14

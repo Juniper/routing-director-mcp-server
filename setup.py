@@ -4,10 +4,9 @@ from setuptools import find_packages, setup
 from setuptools.command.sdist import sdist
 import shutil
 
-# Individual source files to ship. Use this (instead of adding a whole package
-# to `packages` below) when a directory mixes MCP code with LLM-connector code
-# that must NOT leak into the MCP package. We cherry-pick only the specific
-# modules the MCP server actually needs.
+# Files that must sit at the root of the sdist so it can be installed. They are
+# only copied into the archive; code that the server imports must go in
+# `packages` or `py_modules` below, or `pip install` will not install it.
 files_copy = {
     "RoutingDirectorMCP.py": "RoutingDirectorMCP.py",
     "utils/lm_calls/paragon/constants.py": "utils/lm_calls/paragon/constants.py",
@@ -18,7 +17,18 @@ files_copy = {
     "README.md": "README.md",
 }
 
-version = "v2.10.0"
+# Single modules to ship and install. Use this (instead of adding a whole
+# package to `packages` below) when a directory mixes MCP code with
+# LLM-connector code that must NOT leak into the MCP package. A dotted name
+# installs only that module (plus its package's __init__.py, if any).
+py_modules = [
+    "RoutingDirectorMCP",
+    "utils.lm_calls.agent_directives",
+    "utils.lm_calls.paragon.constants",
+    "utils.lm_calls.tools.insights.helper_functions",
+]
+
+version = "v2.11.0"
 
 class CustomBuildCommand(sdist):
     def run(self):
@@ -60,12 +70,19 @@ setup(
         "utils.lm_calls.tools.active_assurance",
         "utils.lm_calls.tools.routing_intelligence",
         "utils.mcp",
+        "utils.mcp.tools",
+        "utils.content",
         "utils.lm_calls.connection",
     ],
+    py_modules=py_modules,
     cmdclass={
         'sdist': CustomBuildCommand,
     },
     package_data={
         '': ['*.txt'],
+        # Word template used by the security report tool (trust).
+        'utils.lm_calls.tools': ['HPE_Graphik_A4.dotx'],
+        # Shipped skills and shared resources (not .py files, so not added by `packages`).
+        'utils.content': ['skills/**/*', 'resources/**/*'],
     },
 )

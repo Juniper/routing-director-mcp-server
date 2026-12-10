@@ -26,6 +26,11 @@ The token must reach the model but must never reach the end user. Use
 :func:`redact_trusted_token` to strip it from responses served to a client
 (REST/SSE) at the egress boundary; persisted conversation history keeps the raw
 token.
+
+Because the token is per process it differs between gunicorn workers, so the
+clause is always placed LAST in the system prompt (``agents.build_system_prompt``)
+and, for Anthropic, in its own uncached block (``agent_framework/prompt_cache.py``)
+so provider-side prompt caching still hits across workers.
 """
 
 import secrets

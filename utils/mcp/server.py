@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 from utils.mcp.auth_manager import TokenManager
 from utils.mcp.utils import update_openapi_specs_with_tags, get_include_tags, fetch_openapi_spec_from_url, validate_mcp_config_file
 from utils.mcp.constants import SERVER_NAME
+from utils.mcp.content import add_content
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -29,13 +30,32 @@ def load_config(config_path: str) -> dict:
 
 def _load_mcp_plugins() -> None:
     # Import all MCP modules so they can register with FastMCP
-    import utils.mcp.ems  # noqa: F401
-    import utils.mcp.fh  # noqa: F401
-    import utils.mcp.insights  # noqa: F401
-    import utils.mcp.network_optimization  # noqa: F401
-    import utils.mcp.trust  # noqa: F401
-    import utils.mcp.active_assurance  # noqa: F401
-    import utils.mcp.routing_intelligence  # noqa: F401
+    import utils.mcp.tools.ems  # noqa: F401
+    import utils.mcp.tools.fh  # noqa: F401
+    import utils.mcp.tools.insights  # noqa: F401
+    import utils.mcp.tools.network_optimization  # noqa: F401
+    import utils.mcp.tools.trust  # noqa: F401
+    import utils.mcp.tools.active_assurance  # noqa: F401
+    import utils.mcp.tools.routing_intelligence  # noqa: F401
+
+
+def expose_only_tools_with_tags(server: FastMCP, include_tags: set) -> None:
+    """Hide every tool that has none of ``include_tags``.
+
+    fastmcp 3.x removed the `include_tags` constructor kwarg, so this uses the
+    visibility API. It is limited to tools: an allowlist on the whole server
+    (``enable(..., only=True)``) would also hide the shipped skills, which are
+    resources without tags.
+
+    The filter is set on each provider that exists now (our own tools and the
+    OpenAPI tools), not on the server: skills discovery (``add_content``)
+    refuses server-level transforms. Call it before ``add_content``, so the
+    skills provider stays unfiltered. Tools added later to the server still go
+    through the filter, because they are kept in the server's local provider.
+    """
+    for provider in server.providers:
+        provider.disable(components={"tool"})
+        provider.enable(tags=include_tags, components={"tool"})
 
 
 def create_mcp_server(args):
@@ -79,7 +99,7 @@ def create_mcp_server(args):
         spec = fetch_openapi_spec_from_url(config.get('http_url'))
 
     if not spec:
-         mcp = FastMCP(name=SERVER_NAME, log_level="DEBUG", auth=verifier)
+         mcp = FastMCP(name=SERVER_NAME, auth=verifier)
     else:
         components = config.get('components', [])
         include_tags = get_include_tags(components)
@@ -108,12 +128,14 @@ def create_mcp_server(args):
                 )
 
         mcp = FastMCP.from_openapi(name=SERVER_NAME, openapi_spec=updated_spec,
-                                   client=async_con, auth=verifier)
-        # fastmcp 3.x removed the `include_tags` constructor kwarg. Use the
-        # allowlist API to expose only the endpoints carrying the filtered tags.
-        mcp.enable(tags=include_tags, only=True)
+                                   client=async_con, auth=verifier, validate_output=False)
+        expose_only_tools_with_tags(mcp, include_tags)
 
     _load_mcp_plugins()
+    skills_discovery = config.get("enable_skills_discovery", True)
+    logger.info("Skills discovery (experimental MCP Skills extension) %s.",
+                "enabled" if skills_discovery else "disabled")
+    add_content(mcp, skills_discovery=skills_discovery)
     if config.get("org_id", None) is not None:
         mcp.prompt(f"Organization ID or org id is {config.get('org_id')}")
 

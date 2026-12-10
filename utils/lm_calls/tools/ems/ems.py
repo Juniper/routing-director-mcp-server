@@ -10,7 +10,7 @@ import httpx
 import requests
 
 from utils.lm_calls.agent_directives import attach_directives
-from utils.lm_calls.paragon.constants import (PAPI_URL, con, USE_EXTERNAL_API, ALERTMANAGER_URL, X_FROM,
+from utils.lm_calls.paragon.constants import (PAPI_INTERNAL_URL, con, USE_EXTERNAL_API, ALERTMANAGER_URL, X_FROM,
                                               BLACKLIST_REQUEST_JUNOS_COMMANDS_REGEX, OCTALK_RPC,
                                               BLOCKED_JUNOS_RPC_TAGS, ALERT_SEVERITIES)
 from utils.lm_calls.tools.constants import uuid_regex
@@ -25,7 +25,7 @@ _junos_pipe_pattern_regex = re.compile(
 
 # Regex to detect any blocked RPC tag, e.g. <load-configuration ...> or <edit-config>.
 _junos_blocked_rpc_regex = re.compile(
-    r"<\s*/?\s*(?:" + "|".join(re.escape(tag) for tag in BLOCKED_JUNOS_RPC_TAGS) + r")\b",
+    r"<\s*/?\s*(?:" + "|".join(BLOCKED_JUNOS_RPC_TAGS) + r")\b",
     re.IGNORECASE,
 )
 
@@ -60,11 +60,7 @@ all_apis_file = os.path.join(assets_dir, "all_apis.json")
 @validate_org_id
 def get_site_id(org_id: str, site_name: str) -> str:
     try:
-        if USE_EXTERNAL_API is False:
-            url = f'{PAPI_URL}internal/orgs/{org_id}/sites'
-            res = con.request(method="GET", url=url, headers={"X-FROM": X_FROM})
-        else:
-            res = con.request(method="GET", url=f"/api/v1/orgs/{org_id}/sites")
+        res = con.request(method="GET", url=f"/api/v1/orgs/{org_id}/sites")
     except (requests.exceptions.RequestException, httpx.HTTPError) as exp:
         err_msg = 'Failed to get site details'
         print(f"{err_msg}: {exp}", file=sys.stderr)
@@ -124,11 +120,7 @@ def get_outbound_ssh_commands(org_id: str, site_id: str = "") -> str:
         }
 
     try:
-        if USE_EXTERNAL_API is False:
-            url = f'{PAPI_URL}internal/orgs/{org_id}/ocdevices/outbound_ssh_cmd'
-            res = con.request(method="GET", url=url, headers={"X-FROM": X_FROM}, params=params)
-        else:
-            res = con.request(method="GET", url=f'/api/v1/orgs/{org_id}/ocdevices/outbound_ssh_cmd', params=params)
+        res = con.request(method="GET", url=f'/api/v1/orgs/{org_id}/ocdevices/outbound_ssh_cmd', params=params)
     except requests.exceptions.RequestException as exp:
         error_msg = f"Failed to get outbound SSH commands for org {org_id}" + (f" and site {site_id}" if site_id else "") + f": {exp}"
         print(error_msg, file=sys.stderr)
@@ -142,17 +134,13 @@ def get_orgs() -> str:
     Retrieves the list of organizations from the Routing Director
     :return: JSON string containing the list of organizations
     """
-    if USE_EXTERNAL_API is False:
-        return "Not implemented"
-    else:
-        resp = con.request(method="GET", url="/api/v1/self")
-        resp = resp.json()
-        if con.org_id != "":
-            for privilege in resp.get('privileges', []):
-                if privilege.get("org_id", "") == con.org_id:
-                    return json.dumps(privilege, indent=2)
-            return json.dumps(resp, indent=2)
-
+    resp = con.request(method="GET", url="/api/v1/self")
+    resp = resp.json()
+    if con.org_id != "":
+        for privilege in resp.get('privileges', []):
+            if privilege.get("org_id", "") == con.org_id:
+                return json.dumps(privilege, indent=2)
+        return json.dumps(resp, indent=2)
 
 @validate_org_id
 def get_site_list(org_id:str, name: str = "", limit: int = 50) -> dict|str :
@@ -178,11 +166,7 @@ def get_site_list(org_id:str, name: str = "", limit: int = 50) -> dict|str :
     encoded_params = urllib.parse.urlencode(params)
 
     try:
-        if USE_EXTERNAL_API is False:
-            url = f'{PAPI_URL}internal/orgs/{org_id}/sites?{encoded_params}'
-            res = con.request(method="GET", url=url, headers={"X-FROM": X_FROM})
-        else:
-            res = con.request(url=f"/api/v1/orgs/{org_id}/sites", method="GET")
+        res = con.request(url=f"/api/v1/orgs/{org_id}/sites?{encoded_params}", method="GET")
 
     except requests.exceptions.RequestException as exp:
         print(f"Failed to get site details {exp}", file=sys.stderr)
@@ -209,7 +193,7 @@ def get_site_list(org_id:str, name: str = "", limit: int = 50) -> dict|str :
 
 
 @validate_org_id
-def get_devices_sync(org_id: str, vendor: str="", host: str="", model:str="", site_id:str="", device_uuid:str="",  limit:int = 50, offset:int = 0) -> str:
+def get_devices_list(org_id: str, vendor: str="", host: str="", model:str="", site_id:str="", device_uuid:str="",  limit:int = 50, offset:int = 0) -> str:
     """
     Retrieves the list of devices from the Routing Director. You can also fetch the device details like alert, device_uuid, connected/disconnected, device model type.
     Filter devices using one or a combination of optional parameters.
@@ -241,10 +225,7 @@ def get_devices_sync(org_id: str, vendor: str="", host: str="", model:str="", si
         params['hostname'] = host
 
     try:
-        if USE_EXTERNAL_API is False:
-            resp = con.request(url=f"{PAPI_URL}internal/orgs/{org_id}/device/profiles/search", params=params, method="GET")
-        else:
-            resp = con.request(url=f"/api/v1/orgs/{org_id}/device/profiles/search", params=params, method="GET")
+        resp = con.request(url=f"/api/v1/orgs/{org_id}/device/profiles/search", params=params, method="GET")
     except requests.exceptions.RequestException as exp:
         print(f"Failed to get device details {exp}", file=sys.stderr)
         return "Failed to get device details"
@@ -296,57 +277,12 @@ def get_device_info(org_id: str, device_id: str) -> str:
     }
 
     try:
-        if USE_EXTERNAL_API is False:
-            resp = con.request(method="GET", url=f"{PAPI_URL}internal/orgs/{org_id}/device/profiles/search", params=params)
-        else:
-            resp = con.request(method="GET", url=f"/api/v1/orgs/{org_id}/device/profiles/search", params=params)
+        resp = con.request(method="GET", url=f"/api/v1/orgs/{org_id}/device/profiles/search", params=params)
     except requests.exceptions.RequestException as exp:
         print(f"Failed to get device details {exp}", file=sys.stderr)
         return "Failed to get device details"
 
     return json.dumps(resp.json(), indent=2)
-
-
-def get_api_info() -> str:
-    """
-    Retrieves the API information from the Routing Director
-    :return: JSON string containing the API information
-    """
-    logger.info("get_api_info")
-    with open(ems_openapi_file) as fh:
-    #with open(all_apis_file) as fh:
-        resp = json.load(fh)
-    return json.dumps(resp, indent=2)
-
-
-def execute_api_call(api_path: str, method: str, body: str, headers: dict) -> str:
-    """
-    Executes the API call on the Routing Director
-    :param api_path: The API path
-    :param method: The HTTP method
-    :param body: The request body
-    :param headers: The request headers
-    :return: JSON string containing the response
-    """
-    logger.info("execute_api_call")
-    if USE_EXTERNAL_API is False:
-        return "Not Implemented"
-    if body:
-        body = json.loads(body)
-    logger.error(f"method={method}, endpoint={api_path}, data={body}, headers={headers}")
-    resp = con.request(method=method, url=api_path, data=body, headers=headers)
-    return json.dumps(resp, indent=2)
-
-
-def get_sample_config_template() -> str:
-    """
-    Retrieves the sample config template from the Routing Director which can be used as reference to create a new
-    config templates
-    :return: String containing the sample config template
-    """
-    logger.info("get_sample_config_template")
-    resp = con.request(method="GET", url="/static/config_templates_sample_Juniper.txt")
-    return resp
 
 
 @validate_org_id
@@ -434,14 +370,21 @@ def deploy_config_template_on_device(org_id: str, device_id: str, template_id: s
 
 
 @validate_org_id
-def get_alerts_count(org_id: str, *, device_uuid: str="", site_id: str="", alert_type: str="", severity: str="SEVERITY_MINOR",
-                     include_acknowledged: bool=False, vpn_uuid: str = "", extra_params: dict = {}, return_data: bool = False) -> str:
+def _get_alerts_count(org_id: str, *, device_uuid: str="", site_id: str="", alert_type: str="", severity: str="SEVERITY_MINOR",
+                      include_acknowledged: bool=False, vpn_uuid: str = "", extra_params: dict = None, return_data: bool = False) -> str:
     """
+    Internal implementation behind the ``get_alerts_count`` tool.
+
+    Not exposed as a tool: ``extra_params`` and ``return_data`` are for internal
+    callers only (see ``utils/lm_calls/workflow/tools/``). ``extra_params`` is
+    injected directly into the API query string and ``return_data`` changes the
+    return type, so neither may be driven by the model.
+
     Use this function to get the count of available active alerts for all devices or a specific device of the org. It also provides the count of alerts per severity value.
 
     Args:
         org_id(str): ORG ID of the organization.
-        device_uuid(str): Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+        device_uuid(str): Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
         site_id(str): Filter by site ID (e.g., "f2199f26-60cc-4ebc-a73b-dd93a1920d3c")
         alert_type(str): Filter by alert type (e.g., "routing.isis", "routing", "hardware.fpc.pfe.pfe-bad-route-discard", "hardware", "trust.vulnerability.advisory")
         severity(str): Minimum Alert severity filter. Alerts with the specified severity or higher will be included in the result. .Possible values are: "SEVERITY_CRITICAL","SEVERITY_MAJOR", "SEVERITY_MINOR", "SEVERITY_WARNING", "SEVERITY_INFO".
@@ -474,15 +417,11 @@ def get_alerts_count(org_id: str, *, device_uuid: str="", site_id: str="", alert
     if vpn_uuid:
         params["subject.service_id"] = vpn_uuid
     # Set extra parameters if any
-    for k,v in extra_params.items():
+    for k, v in (extra_params or {}).items():
         params[k] = v
 
     try:
-        if USE_EXTERNAL_API is False:
-            url = f"{ALERTMANAGER_URL}/alert-manager/api/v1/orgs/{org_id}/alerts/count"
-            res = con.request(method="GET", url=url, headers={"X-FROM": X_FROM}, params=params)
-        else:
-            res = con.request(url=f"/alert-manager/api/v1/orgs/{org_id}/alerts/count", method="GET", params=params)
+        res = con.request(url=f"/alert-manager/api/v1/orgs/{org_id}/alerts/count", method="GET", params=params)
     except (requests.exceptions.RequestException, httpx.HTTPError) as exp:
         error_msg = f"Failed to get alert details for the organization {org_id}: {exp}"
         print(f"{error_msg}. error:exp", file=sys.stderr)
@@ -500,85 +439,41 @@ def get_alerts_count(org_id: str, *, device_uuid: str="", site_id: str="", alert
     return comment
 
 
-@validate_org_id
-def get_alerts_for_device(org_id: str, device_uuid: str) -> str:
+def get_alerts_count(org_id: str, *, device_uuid: str="", site_id: str="", alert_type: str="",
+                     severity: str="SEVERITY_MINOR", include_acknowledged: bool=False,
+                     vpn_uuid: str = "") -> str:
     """
-    Retrieves the alerts for a device , irrespective of site severity and category.
-    Use this function to get the alerts for a device.
-    The alerts are grouped by category and severity.
-    :param org_id: The organization ID
-    :param device_uuid: The device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479")
-    :return: JSON string containing the alerts grouped by category with severity counts
+    Use this function to get the count of available active alerts for all devices or a specific device of the org. It also provides the count of alerts per severity value.
+
+    Returns a number per severity. For the alert records themselves use get_alerts_list.
+
+    Args:
+        org_id(str): ORG ID of the organization.
+        device_uuid(str): Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
+        site_id(str): Filter by site ID (e.g., "f2199f26-60cc-4ebc-a73b-dd93a1920d3c")
+        alert_type(str): Filter by alert type (e.g., "routing.isis", "routing", "hardware.fpc.pfe.pfe-bad-route-discard", "hardware", "trust.vulnerability.advisory")
+        severity(str): Minimum Alert severity filter. Alerts with the specified severity or higher will be included in the result. .Possible values are: "SEVERITY_CRITICAL","SEVERITY_MAJOR", "SEVERITY_MINOR", "SEVERITY_WARNING", "SEVERITY_INFO".
+        include_acknowledged(bool): Default value is False. Includes acknowledged alerts in the response.
+        vpn_uuid(str): Filter by VPN UUID only. Must be the actual UUID/instance_uuid in format like "f2199f26-60cc-4ebc-a73b-dd93a1920d3c". Do NOT use VPN name - only use the UUID identifier.
+
+    Returns:
+        str: Count of alerts and alerts per severity value.
     """
-    if USE_EXTERNAL_API is True:
-        return "Not Implemented"
+    return _get_alerts_count(org_id, device_uuid=device_uuid, site_id=site_id, alert_type=alert_type,
+                             severity=severity, include_acknowledged=include_acknowledged,
+                             vpn_uuid=vpn_uuid)
 
-    # Call the alert-manager API with device_id as query parameter
-    url = f"{ALERTMANAGER_URL}/alert-manager/api/v1/orgs/{org_id}/alerts"
-    params = {
-        "subject[device_id]": device_uuid
-    }
-
-    try:
-        # First call to get the total count
-        resp = con.request(method="GET", url=url, params=params)
-        data = resp.json()
-
-        total_count = data.get("total", 0)
-        limit = data.get("limit", 50)
-
-        # If total count is greater than default limit (50), fetch all records
-        if total_count > limit:
-            params["limit"] = total_count
-            url_with_limit = f"{url}?limit={total_count}"
-            resp = con.request(method="GET", url=url_with_limit, params=params)
-            data = resp.json()
-
-    except requests.exceptions.RequestException as e:
-        return json.dumps({"error": str(e)}, indent=2)
-
-    # Transform the response
-    events = data.get("results", [])
-
-    # Group alerts by accordion_classification_type and count severities
-    alert_categories = {}
-
-    for event in events:
-        category = event.get("subject", {}).get("accordion_classification_type", "unknown")
-        severity = event.get("severity", "")
-
-        if category not in alert_categories:
-            alert_categories[category] = {
-                "critical": 0,
-                "minor": 0
-            }
-
-        if severity == "SEVERITY_CRITICAL":
-            alert_categories[category]["critical"] += 1
-        elif severity == "SEVERITY_MINOR":
-            alert_categories[category]["minor"] += 1
-
-    # Build the output structure
-    output = {
-        "device_id": device_uuid,
-        "org_id": org_id,
-        "alert_category": [
-            {
-                category: {
-                    "critical": counts["critical"],
-                    "minor": counts["minor"]
-                }
-            }
-            for category, counts in alert_categories.items()
-        ]
-    }
-
-    return json.dumps(output, indent=2)
 
 
 @validate_org_id
-def get_alerts_list(org_id: str, *, device_uuid: str="", site_id: str="", vpn_uuid: str="", alert_type: str="", severity: str="SEVERITY_MAJOR", include_acknowledged: bool=False, extra_params: dict = {}) -> str:
+def _get_alerts_list(org_id: str, *, device_uuid: str="", site_id: str="", vpn_uuid: str="", alert_type: str="", severity: str="SEVERITY_MAJOR", include_acknowledged: bool=False, extra_params: dict = None) -> str:
     """
+    Internal implementation behind the ``get_alerts_list`` tool.
+
+    Not exposed as a tool: ``extra_params`` is injected directly into the API
+    query string and is for internal callers only (see
+    ``utils/lm_calls/workflow/tools/``).
+
     Use this function if list of available active alerts for the org or a single device is required. Up to 50 alerts will be returned.
     Don't call this function if the count of alerts is required. Use get_alerts_count instead.
     Return the list of alerts do not summarize the alerts unless asked by user.
@@ -587,7 +482,7 @@ def get_alerts_list(org_id: str, *, device_uuid: str="", site_id: str="", vpn_uu
 
     Args:
         org_id(str): ORG ID of the organization.
-        device_uuid(str): Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+        device_uuid(str): Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
         site_id(str): Filter by site ID, if you have site (e.g., "f2199f26-60cc-4ebc-a73b-dd93a1920d3c")
         vpn_uuid(str): Filter by VPN UUID only. Must be the actual UUID/instance_uuid in format like "f2199f26-60cc-4ebc-a73b-dd93a1920d3c". Do NOT use VPN name - only use the UUID identifier.
         alert_type(str): Filter by alert type (e.g., "routing.isis", "routing", "hardware.fpc.pfe.pfe-bad-route-discard", "hardware", "trust.vulnerability.advisory"). Use this only if you know full alert type or a prefix of alert type. For example, if you want to filter all hardware related alerts, use "hardware" as the alert_type value. If you want to filter only pfe alerts, use "hardware.fpc.pfe" as the alert_type value.
@@ -631,15 +526,11 @@ def get_alerts_list(org_id: str, *, device_uuid: str="", site_id: str="", vpn_uu
         params["subject[device_id]"] = device_uuid
 
     # Set extra parameters if any
-    for k,v in extra_params.items():
+    for k, v in (extra_params or {}).items():
         params[k] = v
 
     try:
-        if USE_EXTERNAL_API is False:
-            url = f"{ALERTMANAGER_URL}/alert-manager/api/v1/orgs/{org_id}/alerts"
-            res = con.request(method="GET", url=url, headers={"X-FROM": X_FROM}, params=params)
-        else:
-            res = con.request(url=f"/alert-manager/api/v1/orgs/{org_id}/alerts", method="GET", params=params)
+        res = con.request(url=f"/alert-manager/api/v1/orgs/{org_id}/alerts", method="GET", params=params)
     except (requests.exceptions.RequestException, httpx.HTTPError) as exp:
         error_msg = f"Failed to get alert details for the organization {org_id}: {exp}"
         return json.dumps({"error": error_msg})
@@ -654,132 +545,31 @@ def get_alerts_list(org_id: str, *, device_uuid: str="", site_id: str="", vpn_uu
     return json.dumps(res)
 
 
-@validate_org_id
-def get_site_alert_counts(org_id: str) -> List[dict]:
+def get_alerts_list(org_id: str, *, device_uuid: str="", site_id: str="", vpn_uuid: str="",
+                    alert_type: str="", severity: str="SEVERITY_MAJOR",
+                    include_acknowledged: bool=False) -> str:
     """
-    Retrieves alerts grouped by site ID with severity counts.
-    Returns list of alert groups for sites with critical or major alerts.
+    Use this function if list of available active alerts for the org or a single device is required. Up to 50 alerts will be returned.
+    Don't call this function if the count of alerts is required. Use get_alerts_count instead.
+    Return the list of alerts do not summarize the alerts unless asked by user.
 
-    API: GET /alert-manager/api/v1/orgs/{org_id}/alerts/count?group_by=subject.site_id&group_by_severity=true&group_limit=50&severities=SEVERITY_CRITICAL,SEVERITY_MINOR
+    IMPORTANT: Always use UUIDs for vpn_uuid and device_uuid parameters, never use names or MAC addresses.
 
-    Response structure:
-    {
-        "groups": [
-            {
-                "name": "27f9ee56-37ea-4f8e-95ca-482aa7fe0eaa",  # site_id
-                "count": 6,
-                "severity": {
-                    "info": 0,
-                    "warning": 0,
-                    "minor": 1,
-                    "major": 1,
-                    "critical": 4
-                }
-            }
-        ]
-    }
+    Args:
+        org_id(str): ORG ID of the organization.
+        device_uuid(str): Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
+        site_id(str): Filter by site ID, if you have site (e.g., "f2199f26-60cc-4ebc-a73b-dd93a1920d3c")
+        vpn_uuid(str): Filter by VPN UUID only. Must be the actual UUID/instance_uuid in format like "f2199f26-60cc-4ebc-a73b-dd93a1920d3c". Do NOT use VPN name - only use the UUID identifier.
+        alert_type(str): Filter by alert type (e.g., "routing.isis", "routing", "hardware.fpc.pfe.pfe-bad-route-discard", "hardware", "trust.vulnerability.advisory"). Use this only if you know full alert type or a prefix of alert type. For example, if you want to filter all hardware related alerts, use "hardware" as the alert_type value. If you want to filter only pfe alerts, use "hardware.fpc.pfe" as the alert_type value.
+        severity(str): Minimum Alert severity filter. Alerts with the specified severity or higher will be included in the result. .Possible values are: "SEVERITY_CRITICAL","SEVERITY_MAJOR", "SEVERITY_MINOR", "SEVERITY_WARNING", "SEVERITY_INFO". Default is "SEVERITY_MAJOR"
+        include_acknowledged(bool): Include acknowledged alerts in the response. Default is false
 
-    Returns:
-        List[dict]: List of alert groups where each group contains:
-            - name (str): The site_id
-            - count (int): Total alert count for the site
-            - severity (dict): Alert counts broken down by severity level
+    Returns(str): The list of alerts
     """
-    logger.info("Calling get_site_alerts")
+    return _get_alerts_list(org_id, device_uuid=device_uuid, site_id=site_id, vpn_uuid=vpn_uuid,
+                            alert_type=alert_type, severity=severity,
+                            include_acknowledged=include_acknowledged)
 
-    X_FROM = os.getenv("X_FROM")
-
-    url = f'{ALERTMANAGER_URL}/alert-manager/api/v1/orgs/{org_id}/alerts/count'
-    params = {
-        "group_by": "subject.site_id",
-        "group_by_severity": "true",
-        "group_limit": "50",
-        "severities": "SEVERITY_CRITICAL,SEVERITY_MINOR"
-    }
-
-    try:
-        res = con.request(method="GET", url=url, headers={"X-FROM": X_FROM}, params=params)
-        alerts_data = res.json()
-        logger.info(f"Retrieved alerts grouped by site: {len(alerts_data.get('groups', []))} groups")
-        return alerts_data.get("groups", [])
-    except Exception as exp:
-        logger.error(f"Failed to get sites with alerts: {exp}")
-        return []
-
-
-@validate_org_id
-def execute_junos_rpc_sync(org_id: str, device_uuid: str, cli_operational_command: str) -> str:
-    """
-    Execute a Junos CLI operational command on a specified router.
-
-    Usage Guidance:
-    - Use this function only when the user explicitly requests execution of a Junos operational command.
-    - Obtain the `device_uuid` using the `get_devices_sync` tool if not already known.
-
-    :param org_id (str): ORG ID of the organization.
-    :param device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Unique per device.
-    :param cli_operational_command (str): The Junos CLI operational command to execute. Please follow these strict rules:
-        1. Operational commands needs to be modified and can be executed as is
-        2. Do not run commands that impact the device. e.g. reboot, restart, power-off, reset etc.
-        3. To retrieve any configuration, follow below instruction
-            a. "show configuration" should be part of the command
-            b. "| display inheritance" should be appended to the command
-        4. For configuration diff, use: "show configuration | compare rollback <rollback-id>", where <rollback-id> is between 1 and 49
-    Returns:
-        - The output of the executed command from the router, in JSON format.
-
-    """
-
-    if not validate_device_uuid(org_id=org_id, device_uuid=device_uuid):
-        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_sync"
-
-    if _is_xml_command(cli_operational_command):
-        return ("Blocked Junos RPC payload detected (%s). "
-                "Use junos_config_set to change configuration instead." % ", ".join(BLOCKED_JUNOS_RPC_TAGS))
-
-    blacklist_junos_command_regex = re.compile(BLACKLIST_REQUEST_JUNOS_COMMANDS_REGEX)
-    match = blacklist_junos_command_regex.findall(cli_operational_command)
-    if match:
-        return "Disruptive commands %s not allowed" % match
-
-    if USE_EXTERNAL_API is False:
-        payload = {
-            "device_info": {
-                "UUID": device_uuid,
-                "subSystem": "Netconf",
-                "Organization": org_id,
-            },
-            "command": [f"<command>{cli_operational_command}</command>"]
-        }
-        try:
-            res = con.request(method="POST", url=OCTALK_RPC, headers={"X-FROM": X_FROM}, json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-    else:
-        uuid = device_uuid
-        payload = {
-            "command": cli_operational_command
-        }
-        try:
-            res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{uuid}/execute_command_on_device", method="POST", json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-
-    res.raise_for_status()
-    details = res.json()
-    return json.dumps(details)
 
 
 @validate_org_id
@@ -795,7 +585,7 @@ def execute_junos_command(org_id: str, device_uuid: str, cli_operational_command
 
     Args:
         org_id (str): ORG ID of the organization. Mandatory parameter.
-        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
         cli_operational_command (str): The Junos CLI operational command to execute. Please follow these strict rules:
             1. Do not run commands that impact the device. e.g. reboot, restart, power-off, reset etc.
             2. To view configuration use "show configuration ... | display inheritance".
@@ -807,7 +597,7 @@ def execute_junos_command(org_id: str, device_uuid: str, cli_operational_command
         str: Output of the executed command from the router, in JSON format.
     """
     if not validate_device_uuid(org_id=org_id, device_uuid=device_uuid):
-        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_sync"
+        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_list"
 
     if _is_xml_command(cli_operational_command):
         return ("Blocked Junos RPC payload detected (%s). "
@@ -821,39 +611,19 @@ def execute_junos_command(org_id: str, device_uuid: str, cli_operational_command
     # Auto-quote unquoted regex patterns in pipe commands (e.g. | match up|down → | match "up|down")
     cli_operational_command = _quote_junos_pipe_patterns(cli_operational_command)
 
-    if USE_EXTERNAL_API is False:
-        payload = {
-            "device_info": {
-                "UUID": device_uuid,
-                "subSystem": "Netconf",
-                "Organization": org_id,
-            },
-            "command": [f"<command>{cli_operational_command}</command>"]
-        }
-        try:
-            res = con.request(method="POST", url=OCTALK_RPC, headers={"X-FROM": X_FROM}, json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-    else:
-        payload = {
-            "command": cli_operational_command
-        }
-        try:
-            res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to get device details {exp}: {sys.stderr}"
-            logger.error(error)
-            return error
+    payload = {
+        "command": cli_operational_command
+    }
+    try:
+        res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
+    except requests.exceptions.RequestException as exp:
+        error = f"RequestException failure. Failed to get device details {exp}: {sys.stderr}"
+        logger.error(error)
+        return error
+    except Exception as exp:
+        error = f"Failed to get device details {exp}: {sys.stderr}"
+        logger.error(error)
+        return error
 
     res.raise_for_status()
     details = res.json()
@@ -882,11 +652,11 @@ def junos_config_diff(org_id: str, device_uuid: str, version: int = 1) -> str:
     Usage Guidance:
     - Use this function when the user wants to see configuration changes, differences, or what was modified.
     - Useful for auditing configuration changes, troubleshooting, or reviewing recent modifications.
-    - Obtain the `device_uuid` using the `get_devices_sync` tool if not already known.
+    - Obtain the `device_uuid` using the `get_devices_list` tool if not already known.
 
     Args:
         org_id (str): ORG ID of the organization. This is a mandatory parameter.
-        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
         version (int): The rollback version number to compare against (0-49). Default is 1.
                        - Version 0: Active configuration (shows uncommitted/pending changes)
                        - Version 1: Most recent saved configuration (last commit)
@@ -916,44 +686,24 @@ def junos_config_diff(org_id: str, device_uuid: str, version: int = 1) -> str:
         return "Invalid rollback version. Please provide a version number between 0 and 49."
 
     if not validate_device_uuid(org_id=org_id, device_uuid=device_uuid):
-        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_sync"
+        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_list"
 
     # Construct the Junos CLI command for configuration diff
     cli_operational_command = f"show configuration | compare rollback {version}"
 
-    if USE_EXTERNAL_API is False:
-        payload = {
-            "device_info": {
-                "UUID": device_uuid,
-                "subSystem": "Netconf",
-                "Organization": org_id,
-            },
-            "command": [f"<command>{cli_operational_command}</command>"]
-        }
-        try:
-            res = con.request(method="POST", url=OCTALK_RPC, headers={"X-FROM": X_FROM}, json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to get configuration diff: {exp}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to get configuration diff: {exp}"
-            logger.error(error)
-            return error
-    else:
-        payload = {
-            "command": cli_operational_command
-        }
-        try:
-            res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to get configuration diff: {exp}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to get configuration diff: {exp}"
-            logger.error(error)
-            return error
+    payload = {
+        "command": cli_operational_command
+    }
+    try:
+        res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
+    except requests.exceptions.RequestException as exp:
+        error = f"RequestException failure. Failed to get configuration diff: {exp}"
+        logger.error(error)
+        return error
+    except Exception as exp:
+        error = f"Failed to get configuration diff: {exp}"
+        logger.error(error)
+        return error
 
     res.raise_for_status()
     details = res.json()
@@ -978,7 +728,7 @@ def junos_config_set(org_id: str, device_uuid: str, set_commands: str) -> str:
 
     Args:
         org_id (str): ORG ID of the organization. Mandatory parameter.
-        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
                           Unique identifier per device. Use `get_device_list` to obtain this if unknown.
         set_commands (str): One or more Junos configuration commands to apply. Multiple commands must be separated by "\\n".
             Supported command prefixes:
@@ -1010,7 +760,7 @@ def junos_config_set(org_id: str, device_uuid: str, set_commands: str) -> str:
         - The pending config diff is automatically included in the response — do NOT call junos_config_diff separately
     """
     if not validate_device_uuid(org_id=org_id, device_uuid=device_uuid):
-        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_sync"
+        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_list"
 
     # Validate that all commands are set or delete commands
     commands = [cmd.strip() for cmd in set_commands.strip().split("\n") if cmd.strip()]
@@ -1029,45 +779,21 @@ def junos_config_set(org_id: str, device_uuid: str, set_commands: str) -> str:
             if keyword in cmd.lower():
                 return f"Command containing '{keyword}' is not allowed. Only 'set' and 'delete' commands are permitted."
 
-
-    if USE_EXTERNAL_API is False:
-        # For internal API, send each set command wrapped in XML
-        command_list = [f"<command>{cmd}</command>" for cmd in commands]
-        payload = {
-            "device_info": {
-                "UUID": device_uuid,
-                "subSystem": "Netconf",
-                "Organization": org_id,
-            },
-            "command": command_list,
-            "config_mode": True
-        }
-        try:
-            res = con.request(method="POST", url=OCTALK_RPC, headers={"X-FROM": X_FROM}, json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to apply configuration: {exp}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to apply configuration: {exp}"
-            logger.error(error)
-            return error
-    else:
-        # Send commands directly — the API handles configure mode internally
-        config_command = "\n".join(commands)
-        payload = {
-            "command": config_command
-        }
-        try:
-            res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to apply configuration: {exp}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to apply configuration: {exp}"
-            logger.error(error)
-            return error
+    # Send commands directly — the API handles configure mode internally
+    config_command = "\n".join(commands)
+    payload = {
+        "command": config_command
+    }
+    try:
+        res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
+    except requests.exceptions.RequestException as exp:
+        error = f"RequestException failure. Failed to apply configuration: {exp}"
+        logger.error(error)
+        return error
+    except Exception as exp:
+        error = f"Failed to apply configuration: {exp}"
+        logger.error(error)
+        return error
 
     res.raise_for_status()
     details = res.json()
@@ -1108,7 +834,7 @@ def junos_config_commit(org_id: str, device_uuid: str, confirm_minutes: int = 0)
 
     Args:
         org_id (str): ORG ID of the organization. Mandatory parameter.
-        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+        device_uuid (str): UUID of the device (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
         confirm_minutes (int): Optional. If set to a value > 0, performs a "commit confirmed <minutes>".
                                The configuration will auto-rollback after the specified minutes unless
                                a follow-up `commit` is issued to confirm.
@@ -1127,7 +853,7 @@ def junos_config_commit(org_id: str, device_uuid: str, confirm_minutes: int = 0)
         - Commit confirmed (10 min auto-rollback): junos_config_commit(org_id, device_uuid, confirm_minutes=10)
     """
     if not validate_device_uuid(org_id=org_id, device_uuid=device_uuid):
-        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_sync"
+        return "Invalid device UUID, fetch valid device UUID using the tool get_devices_list"
 
     # Validate confirm_minutes
     if not isinstance(confirm_minutes, int) or confirm_minutes < 0 or confirm_minutes > 60:
@@ -1139,40 +865,19 @@ def junos_config_commit(org_id: str, device_uuid: str, confirm_minutes: int = 0)
     else:
         commit_command = "commit"
 
-    if USE_EXTERNAL_API is False:
-        payload = {
-            "device_info": {
-                "UUID": device_uuid,
-                "subSystem": "Netconf",
-                "Organization": org_id,
-            },
-            "command": [f"<command>{commit_command}</command>"],
-            "config_mode": True
-        }
-        try:
-            res = con.request(method="POST", url=OCTALK_RPC, headers={"X-FROM": X_FROM}, json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to commit configuration: {exp}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to commit configuration: {exp}"
-            logger.error(error)
-            return error
-    else:
-        payload = {
-            "command": commit_command
-        }
-        try:
-            res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
-        except requests.exceptions.RequestException as exp:
-            error = f"RequestException failure. Failed to commit configuration: {exp}"
-            logger.error(error)
-            return error
-        except Exception as exp:
-            error = f"Failed to commit configuration: {exp}"
-            logger.error(error)
-            return error
+    payload = {
+        "command": commit_command
+    }
+    try:
+        res = con.request(url=f"/api/v1/orgs/{org_id}/devices/{device_uuid}/execute_command_on_device", method="POST", json=payload)
+    except requests.exceptions.RequestException as exp:
+        error = f"RequestException failure. Failed to commit configuration: {exp}"
+        logger.error(error)
+        return error
+    except Exception as exp:
+        error = f"Failed to commit configuration: {exp}"
+        logger.error(error)
+        return error
 
     res.raise_for_status()
     details = res.json()
@@ -1206,12 +911,7 @@ def get_device_latest_config(org_id: str, device_id: str) -> str:
     if not uuid:
         return json.dumps({"error": "device_id is required"})
     try:
-        if USE_EXTERNAL_API is False:
-            resp = con.request(method="GET",
-                               url=f"{PAPI_URL}internal/orgs/{org_id}/devices/{uuid}/latest_config",
-                               headers={"X-FROM": X_FROM})
-        else:
-            resp = con.request(method="GET",
+        resp = con.request(method="GET",
                                url=f"/api/v1/orgs/{org_id}/devices/{uuid}/latest_config")
     except requests.exceptions.RequestException as exp:
         return json.dumps({"error": "Failed to fetch latest_config", "details": str(exp)})

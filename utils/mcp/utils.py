@@ -96,10 +96,13 @@ def update_openapi_specs_with_tags(openapi_spec: dict, components: list = None):
 
 def validate_mcp_config_file(config):
     mandatory_keys_keys = ['http_url', 'auth']
-    optional_config_keys = ['openapi_spec', 'components', 'org_id']
+    optional_config_keys = ['openapi_spec', 'components', 'org_id', 'enable_skills_discovery']
     for key in mandatory_keys_keys:
         if key not in config:
             raise ValueError(f"Mandatory key `{key}` is missing in the MCP config file")
+
+    if not isinstance(config.get('enable_skills_discovery', True), bool):
+        raise ValueError("`enable_skills_discovery` in the MCP config file must be true or false.")
 
     valid_keys = [key for key in (mandatory_keys_keys + optional_config_keys) if key in config]
     logger.info("MCP config file validation successful. Configs used: %s", valid_keys)

@@ -10,7 +10,7 @@ the conventions used by the existing reports under ``reports/``:
 This module is the single source of truth for security-report generation.
 ``scripts/security_report.py`` is a thin CLI shim around
 ``generate_security_report``; the MCP server registers the same function as
-an LLM-callable tool (see ``utils/mcp/trust.py``) so any client of the MCP
+an LLM-callable tool (see ``utils/mcp/tools/trust.py``) so any client of the MCP
 server gets the styled ``.docx`` + ``.json`` pair directly — never a
 plain-text report.
 """
@@ -574,7 +574,7 @@ def generate_security_report(
             rep = json.load(f)
     else:
         # Local import to avoid a circular import at module load time
-        # (utils.mcp.trust imports from this module).
+        # (utils.mcp.tools.trust imports from this module).
         from utils.lm_calls.tools.trust.trust import correlate_sirt_with_active_config
         rep = correlate_sirt_with_active_config(org_id=org_id)
         if isinstance(rep, dict) and rep.get("error"):

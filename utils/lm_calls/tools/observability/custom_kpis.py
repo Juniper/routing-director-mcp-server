@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List
 from utils.lm_calls.tools.helper import validate_org_id
-from utils.lm_calls.paragon.constants import (PAPI_URL, con, USE_EXTERNAL_API)
+from utils.lm_calls.paragon.constants import (con, USE_EXTERNAL_API)
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ def get_observability_kpis(org_id: str, device_uuid: str) -> str:
     """
     Retrieves the list of KPIs from the Routing Director.
     :param org_id: The organization ID
-    :param device_uuid: Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+    :param device_uuid: Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
     :return: JSON string containing the list of KPIs
     """
     logger.info("get_observability_kpis")
@@ -100,7 +100,7 @@ def get_observability_kpi_data(org_id: str, device_uuid: str, topic: str, rule: 
     """
     Retrieves the KPI data from the Routing Director.
     :param org_id: The organization ID
-    :param device_uuid: Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_sync to retrieve it.
+    :param device_uuid: Device UUID (e.g., "f47ac10b-58cc-4372-a567-0e02b2c3d479"). Use get_devices_list to retrieve it.
     :param topic: The topic of the KPI
     :param rule: The rule of the KPI
     :param field: The field of the KPI
