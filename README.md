@@ -82,7 +82,6 @@ Note: This authentication is between the MCP server and the Routing Director ins
   - **password**: Routing Director password (for basic auth)
   - **token**: API token (for token auth)
 - **components** (optional): Additional component configuration to filter tools and capabilities exposed by the MCP server. If the user wishes to filter the openapi spec only for certain components, then the `components` field can be used to provide a list of components to filter the spec.
-- **enable_skills_discovery** (optional, default `true`): Serve the shipped skills through the experimental MCP Skills extension (`skills/list`, `skills/get`) so that supporting clients can discover and load them automatically. Set to `false` to expose skills only as `skill://<name>/SKILL.md` resources.
 
 Components can be one of the following:
 - `ems` - For alarms related info (searching, ack and unack of alarms reported on Routing Director)
@@ -290,9 +289,6 @@ Juniper's Routing Director 2.11.0 User Guide: https://www.juniper.net/documentat
 * `get_devices_sync` → `get_devices_list`
 * `active_assurance_*_sync` → `active_assurance_*` (e.g. `active_assurance_list_tests_sync` → `active_assurance_list_tests`)
 
-**Skills**
-* The server can now ship Agent Skills. Each skill is exposed as a `skill://<name>/SKILL.md` resource, and clients that support the experimental MCP Skills extension (`skills/list`, `skills/get`) can discover and load them automatically.
-* New optional config key `enable_skills_discovery` (default `true`) to turn the experimental extension off.
 
 **Other improvements**
 * Support for python 3.14
