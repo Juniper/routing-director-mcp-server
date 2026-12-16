@@ -274,7 +274,27 @@ Current version: **v2.11.0**
 Juniper's Routing Director 2.11.0 User Guide: https://www.juniper.net/documentation/us/en/software/juniper-routing-director2.11.0/user-guide/index.html 
 
 #### Whats new?
+
+**New tools**
+* **Service Orchestration** – full service lifecycle management, in addition to the existing VPN lookups:
+  * Customers: `get_customer`, `create_customer`, `modify_customer`
+  * Service designs: `list_service_designs`, `describe_service_design`
+  * Service instances: `list_service_instances`, `get_service_instance`, `write_any_service_instance`, `validate_service_instance_payload`
+  * Devices: `list_devices`, `get_device_configurations`, `get_device_instances`
+  * Candidate (order) workflow: `list_candidate_instances`, `get_candidate_instance`, `create_candidate_instance`, `create_candidate_from_instance`, `update_candidate_instance`, `commit_candidate_instance`
+* **Active Assurance** – `active_assurance_list_alerts`, `active_assurance_list_streams`, `active_assurance_aggregate_metric`, `active_assurance_resolve_resource`, and write operations `active_assurance_create_resource`, `active_assurance_update_resource`, `active_assurance_delete_resource`, `active_assurance_control_resource` (start/stop tests and monitors)
+* **Trust / Security** – Product Bulletin Notifications (`list_vulnerability_pbns`, `list_device_pbn_ids`, `get_pbn_details`), `list_vulnerability_advisories`, and end-of-life reports (`list_hweol_devices`, `list_sweol_devices`)
+
+**Renamed tools** (update any client references)
+* `get_devices_sync` → `get_devices_list`
+* `active_assurance_*_sync` → `active_assurance_*` (e.g. `active_assurance_list_tests_sync` → `active_assurance_list_tests`)
+
+
+**Other improvements**
 * Support for python 3.14
+* `components` filtering now applies to tools only, so skill resources are never hidden by the filter
+* Quieter default logging and clearer startup errors when `--config` is missing or invalid
+* Packaging fixes: shared modules, the security report Word template and skill files are now installed correctly
 * Bug fixes
 
 
